@@ -204,6 +204,12 @@ export default function BlockModal({ initial, scopeDate, onClose }) {
       </div>
 
       <div className="c-field">
+        <label className="c-label">📍 Location</label>
+        <input className="c-input" value={b.location || ''} onChange={e => set({ location: e.target.value })}
+          placeholder={isDate ? 'e.g. Vail, CO or a restaurant' : 'Address or place name'} />
+      </div>
+
+      <div className="c-field">
         <label className="c-label">Notes / agenda</label>
         <textarea className="c-textarea" value={b.description || ''} onChange={e => set({ description: e.target.value })} />
       </div>
@@ -225,10 +231,6 @@ export default function BlockModal({ initial, scopeDate, onClose }) {
         <summary className="c-label" style={{ cursor: 'pointer', padding: '4px 0' }}>More options</summary>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 12 }}>
           <div className="c-row">
-            <div className="c-field">
-              <label className="c-label">Location</label>
-              <input className="c-input" value={b.location || ''} onChange={e => set({ location: e.target.value })} />
-            </div>
             <div className="c-field">
               <label className="c-label">Meeting link (Zoom)</label>
               <input className="c-input" value={b.meeting_url || ''} onChange={e => set({ meeting_url: e.target.value })} placeholder="https://zoom.us/j/…" />

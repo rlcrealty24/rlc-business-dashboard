@@ -114,7 +114,7 @@ export default function ItemSheet({ item, onClose }) {
       )}
 
       {item.description && <div className="c-pre">{item.description}</div>}
-      {item.location && <div style={{ fontSize: 13 }}><span className="c-label">Where · </span>{item.location}</div>}
+      {item.location && <div style={{ fontSize: 13 }}><span className="c-label">Where · </span><a href={`https://maps.google.com/?q=${encodeURIComponent(item.location)}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent, #00a3e0)' }}>📍 {item.location}</a></div>}
       {item.meetingUrl && <a className="c-btn c-btn-ink c-btn-sm" style={{ alignSelf: 'flex-start' }} href={item.meetingUrl} target="_blank" rel="noreferrer">Join meeting ↗</a>}
       {isCeo && item.block.link && item.block.link !== '/fitness' && (
         <Link className="c-link" to={item.block.link} onClick={onClose} style={{ fontSize: 13 }}>Open {item.block.link.replace('/', '')} →</Link>

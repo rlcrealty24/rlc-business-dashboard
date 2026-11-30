@@ -15,7 +15,7 @@ import { agentLedger, amazonMatch, brokerage, byCategory, earnedOf, duplicates, 
 import { CategoriesTab, TaxTab } from '../pages/Finance.jsx'
 
 const C_INCOME = '#2a78d6', C_SPEND = '#eb6834'    // reference palette slots 1 + 2
-const SYSTEM_CATS = ['Transfer', 'Wallet transfer', 'Credit Card Payment', 'Personal Savings', 'Owner Draw/Personal Use']
+const SYSTEM_CATS = ['Amazon Purchases', 'Transfer', 'Wallet transfer', 'Credit Card Payment', 'Personal Savings', 'Owner Draw/Personal Use']
 const ACQ_CATS = ['Hard money loan payment', 'Property purchase / deposit', 'Rehab / construction', 'Closing costs', 'Other acquisition cost']
 const KINDS = Object.keys(KIND_LABELS)
 const START = '2026-01-01'

@@ -215,7 +215,7 @@ function TimeGrid({ days, byDate, visible, onOpen, onCreate, onDayClick }) {
             {(byDate.get(d) || []).filter(i => i.allDay && visible(i)).map(i => {
               const c = itemColors(i)
               return (
-                <div key={i.key} className={`c-pill${i.trip ? ' trip' : ''}`} title={i.title} onClick={() => onOpen(i.key)}
+                <div key={i.key} className={`c-pill${i.trip ? ' trip' : ''}`} title={i.location ? `${i.title} · 📍 ${i.location}` : i.title} onClick={() => onOpen(i.key)}
                   style={{ background: i.source === 'portal' ? '#0a0a0a' : c.bg, color: i.source === 'portal' ? '#fff' : c.color, borderLeftColor: i.source === 'portal' ? 'var(--sky)' : c.color }}>
                   {i.unconfirmed ? '(?) ' : ''}{i.title}{i.trip && <span className="tday">day {i.trip.day}/{i.trip.of}</span>}
                 </div>
@@ -302,7 +302,7 @@ function MonthView({ days, anchor, byDate, visible, onDay, onOpen }) {
                 const c = itemColors(i)
                 const isPortal = i.source === 'portal'
                 return (
-                  <div key={i.key} className={`c-pill${i.trip ? ' trip' : ''}`} title={i.title} onClick={e => { e.stopPropagation(); onOpen(i.key) }}
+                  <div key={i.key} className={`c-pill${i.trip ? ' trip' : ''}`} title={i.location ? `${i.title} · 📍 ${i.location}` : i.title} onClick={e => { e.stopPropagation(); onOpen(i.key) }}
                     style={{ background: isPortal ? '#0a0a0a' : c.bg, color: isPortal ? '#fff' : c.color, borderLeftColor: isPortal ? 'var(--sky)' : c.color }}>
                     {!i.allDay && `${fmtTime(i.start)} `}{i.unconfirmed ? '(?) ' : ''}{i.title}{i.trip && <span className="tday">{i.trip.day}/{i.trip.of}</span>}
                   </div>

@@ -197,6 +197,7 @@ function makeOccurrence(b, occDate, ov) {
     title: b.title,
     category: b.category,
     description: b.description,
+    location: b.location || null,
     checklist: Array.isArray(b.checklist) ? b.checklist : [],
     checked: ov?.checked || [],
     status: ov?.status || 'open',

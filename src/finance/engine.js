@@ -186,6 +186,9 @@ export function classify(row, account, { categories, rules = [] }) {
     return review('expense', null, 'Zelle sent — who to, and what for?', account.scope === 'business' ? { scope: 'business' } : {})
   }
 
+  // Amazon: one category for purchases and their refunds, so the category shows real Amazon spend
+  if (/amazon|amzn/.test(d)) return out(row.amount > 0 ? 'refund' : 'expense', 'Amazon Purchases')
+
   // 4. Money in
   if (row.amount > 0) {
     const bc = (row.bankCategory || '').toLowerCase()
