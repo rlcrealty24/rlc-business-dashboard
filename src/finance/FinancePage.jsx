@@ -551,7 +551,7 @@ function ReviewRow({ t, f, catNames, account, agents, crm }) {
   return (
     <tr>
       <td className="text-sm fa-date" style={{ whiteSpace: 'nowrap', verticalAlign: 'top' }}>{fmtDay(t.date)}</td>
-      <td className="text-sm fa-main" style={{ minWidth: 150, verticalAlign: 'top' }}>{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{isPending(t) && <span className="badge" title="Not posted by the bank yet — updates automatically when it posts" style={{ marginLeft: 6, background: '#f1f5f9', color: '#475569' }}>pending</span>}<div className="text-xs text-muted" title={t.description}>{t.description.slice(0, 60)}</div>
+      <td className="text-sm fa-main" style={{ minWidth: 150, verticalAlign: 'top' }}>{t.counterparty || t.merchant}<FlagMenu t={t} f={f} /><PendingBadge t={t} /><div className="text-xs text-muted" title={t.description}>{t.description.slice(0, 60)}</div>
         {account && <span className="badge" style={{ background: account.scope === 'business' ? '#eef2ff' : '#ecfdf3', color: account.scope === 'business' ? '#4338ca' : '#15803d', fontSize: '0.64rem', marginTop: 3, display: 'inline-block' }}>{account.name}</span>}</td>
       <td className="text-right text-sm fa-amt" style={{ color: t.amount > 0 ? 'var(--green)' : undefined, whiteSpace: 'nowrap', verticalAlign: 'top' }}><strong>{$(t.amount, true)}</strong></td>
       <td className="fa-ctl" style={{ verticalAlign: 'top' }}>
@@ -729,10 +729,10 @@ function NeedsAction({ f, txns }) {
 
 // ─── Transactions ────────────────────────────────────────────────────────────
 function Transactions({ f, txns, scope, months, catNames }) {
-  const [q, setQ] = useState({ month: '', account: '', kind: '', category: '', text: '', flag: '' })
+  const [q, setQ] = useState({ month: '', account: '', kind: '', category: '', text: '', flag: '', pending: '' })
   const [limit, setLimit] = useState(150)
   const rows = txns.filter(t => inScope(t, scope) && (!q.month || t.date.startsWith(q.month)) && (!q.account || t.account_id === q.account)
-    && (!q.kind || t.kind === q.kind) && (!q.category || t.category === q.category)
+    && (!q.pending || (q.pending === 'pending') === isPending(t)) && (!q.kind || t.kind === q.kind) && (!q.category || t.category === q.category)
     && (!q.flag || (q.flag === 'any' ? f.meta.flags?.[t.id] : f.meta.flags?.[t.id]?.flag === q.flag))
     && (!q.text || `${t.description} ${t.merchant} ${t.notes || ''}`.toLowerCase().includes(q.text.toLowerCase())))
   const total = rows.reduce((s, t) => s + t.amount, 0)
@@ -748,6 +748,7 @@ function Transactions({ f, txns, scope, months, catNames }) {
         <select value={q.kind} onChange={e => setQ({ ...q, kind: e.target.value })} style={sel}><option value="">All types</option>{KINDS.map(k => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}</select>
         <select value={q.category} onChange={e => setQ({ ...q, category: e.target.value })} style={sel}><option value="">All categories</option>{catNames.map(c => <option key={c}>{c}</option>)}</select>
         <select value={q.flag} onChange={e => setQ({ ...q, flag: e.target.value })} style={sel}><option value="">Any flag</option><option value="any">Flagged</option>{Object.entries(FLAGS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
+        <select value={q.pending} onChange={e => setQ({ ...q, pending: e.target.value })} style={{ ...sel, ...(q.pending === 'pending' ? { borderColor: '#ea580c', color: '#c2410c', fontWeight: 600 } : {}) }}><option value="">Pending + posted</option><option value="pending">⏳ Pending only ({txns.filter(isPending).length})</option><option value="posted">Posted only</option></select>
         <span className="text-xs text-muted">{rows.length} · net {$(total, true)}</span>
       </div>
       <div className="table-container"><table className="fin-table">
@@ -756,12 +757,12 @@ function Transactions({ f, txns, scope, months, catNames }) {
           {rows.slice(0, limit).map(t => (
             <tr key={t.id}>
               <td className="text-sm fa-date" style={{ whiteSpace: 'nowrap' }}>{fmtDay(t.date)}</td>
-              <td className="text-sm fa-main">{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{t.deal_ref && <div className="text-xs" style={{ color: '#4338ca' }}>{t.deal_ref}</div>}{t.status === 'review' && <span className="badge" style={{ marginLeft: 6, background: 'var(--amber-bg, #fffbeb)', color: '#b45309' }}>review</span>}{isPending(t) && <span className="badge" title="Not posted by the bank yet — updates automatically when it posts" style={{ marginLeft: 6, background: '#f1f5f9', color: '#475569' }}>pending</span>}{recIds.has(t.id) && <span className="badge badge-gray" style={{ marginLeft: 6 }}>recurring</span>}<TxnNote t={t} f={f} /></td>
+              <td className="text-sm fa-main">{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{t.deal_ref && <div className="text-xs" style={{ color: '#4338ca' }}>{t.deal_ref}</div>}{t.status === 'review' && <span className="badge" style={{ marginLeft: 6, background: 'var(--amber-bg, #fffbeb)', color: '#b45309' }}>review</span>}<PendingBadge t={t} />{recIds.has(t.id) && <span className="badge badge-gray" style={{ marginLeft: 6 }}>recurring</span>}<TxnNote t={t} f={f} /></td>
               <td className="text-xs text-muted fa-acct">{acct[t.account_id]}</td>
               <td className="fa-kind"><select value={t.kind} onChange={e => f.updateTxns([t.id], { kind: e.target.value })} style={sel}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}</select></td>
               <td className="fa-cat"><select value={t.category || ''} onChange={e => f.updateTxns([t.id], { category: e.target.value || null, status: 'ok', review_reason: null })} style={sel}><option value="">—</option>{catNames.map(c => <option key={c}>{c}</option>)}</select></td>
               <td className="fa-scope"><select value={t.scope || 'personal'} onChange={e => f.updateTxns([t.id], { scope: e.target.value })} style={sel}><option value="personal">Personal</option><option value="business">Business</option></select></td>
-              <td className="text-right text-sm fa-amt" style={{ color: t.amount > 0 ? 'var(--green)' : undefined, whiteSpace: 'nowrap' }}><strong>{$(t.amount, true)}</strong></td>
+              <td className="text-right text-sm fa-amt" style={{ color: isPending(t) ? '#c2410c' : t.amount > 0 ? 'var(--green)' : undefined, fontStyle: isPending(t) ? 'italic' : undefined, whiteSpace: 'nowrap' }}><strong>{$(t.amount, true)}</strong></td>
             </tr>
           ))}
         </tbody>
@@ -788,6 +789,13 @@ function TxnNote({ t, f }) {
   return t.notes
     ? <div className="text-xs text-muted" role="button" title="Edit note" onClick={() => { setV(t.notes || ''); setEditing(true) }} style={{ cursor: 'pointer' }}>{t.notes} ✎</div>
     : <div><button type="button" className="btn btn-sm" style={{ padding: '1px 6px', fontSize: '0.68rem', marginTop: 3 }} onClick={() => { setV(''); setEditing(true) }}>+ Note</button></div>
+}
+
+/** Bright orange so a not-yet-posted transaction stands out */
+function PendingBadge({ t }) {
+  if (!isPending(t)) return null
+  return <span className="badge" title="Not posted by the bank yet — updates automatically when it posts"
+    style={{ marginLeft: 6, background: '#ea580c', color: '#fff', textTransform: 'uppercase', letterSpacing: '0.06em' }}>⏳ Pending</span>
 }
 
 // ─── Budgets & goals ─────────────────────────────────────────────────────────
