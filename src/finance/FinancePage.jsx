@@ -822,8 +822,10 @@ function Amazon({ f, txns }) {
 
   const spent = -m.charges.reduce((s, t) => s + t.amount, 0)
   const back = m.credits.filter(c => m.chargeOf.has(c.id) || links[c.id] !== 'none').reduce((s, t) => s + t.amount, 0)
-  const waiting = m.charges.filter(ch => marks[ch.id] === 'returned' && m.state(ch) !== 'refunded')
-  const owed = waiting.reduce((s, ch) => s + Math.abs(ch.amount) - m.refunded(ch), 0)
+  const expected = f.meta.amazon_expected || {}   // chargeId → refund Amazon says is coming (when you kept part of the order)
+  const due = ch => Math.max(0, (expected[ch.id] ?? Math.abs(ch.amount)) - m.refunded(ch))
+  const waiting = m.charges.filter(ch => marks[ch.id] === 'returned' && due(ch) > 0.01)
+  const owed = waiting.reduce((s, ch) => s + due(ch), 0)
   const toCheck = m.charges.filter(ch => !marks[ch.id] && m.state(ch) === 'none')
   const done = m.charges.filter(ch => m.state(ch) !== 'none')
   const relabel = m.credits.filter(c => m.chargeOf.has(c.id) && c.kind !== 'refund')
@@ -881,7 +883,7 @@ function Amazon({ f, txns }) {
         <AzHead open={open} toggle={toggle} k="waiting" title="Returned — waiting for the refund" sub={waiting.length ? `${waiting.length} · ${$(owed, true)} owed` : 'none'} />
         {open.includes('waiting') && (waiting.length
           ? waiting.map(t => <AzRow f={f} acct={acct} key={t.id} t={t} right={<>
-              <span className="text-xs" style={{ color: '#c2410c', fontWeight: 600 }}>{ago(t.date)} days{m.state(t) === 'partial' ? ` · ${$(m.refunded(t), true)} back so far` : ''}</span>
+              <span className="text-xs" style={{ color: '#c2410c', fontWeight: 600 }}>{$(due(t), true)} owed · {ago(t.date)} days{m.refunded(t) > 0 ? ` · ${$(m.refunded(t), true)} back so far` : ''}</span>
               <button className="btn btn-sm" onClick={() => mark(t.id, null)} title="Undo">↺</button></>} />)
           : <div className="card-body text-sm text-muted">Nothing waiting. When you send something back, tap <strong>Returned</strong> on it below and it waits here until the credit shows up.</div>)}
       </div>
