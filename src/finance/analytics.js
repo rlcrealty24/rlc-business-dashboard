@@ -185,3 +185,56 @@ export function agentLedger(txns) {
   }
   return [...map.values()].map(a => ({ ...a, owed: r2(a.owed), paid: r2(a.paid), balance: r2(a.owed - a.paid) })).sort((a, b) => b.balance - a.balance || b.paid - a.paid)
 }
+
+// ─── Amazon: pair each credit back with the charge it refunded ───────────────
+export const isAmazon = t => /amazon|amzn/i.test(`${t.description} ${t.merchant || ''}`)
+const dayN = d => Date.parse(`${d}T12:00:00Z`) / 864e5
+
+/**
+ * links: { creditId: chargeId | 'none' } — your manual matches ('none' = not a refund, e.g. a gift card).
+ * Otherwise a credit pairs with an earlier charge of the same amount (up to 120 days before, 3 after).
+ */
+export function amazonMatch(txns, links = {}) {
+  const az = txns.filter(isAmazon)
+  const charges = az.filter(t => t.amount < 0).sort((a, b) => a.date.localeCompare(b.date))
+  const credits = az.filter(t => t.amount > 0).sort((a, b) => a.date.localeCompare(b.date))
+  const byId = new Map(az.map(t => [t.id, t]))
+  const refunds = new Map()            // chargeId → [credits]
+  const chargeOf = new Map()           // creditId → charge
+  const add = (c, ch) => { chargeOf.set(c.id, ch); refunds.set(ch.id, [...(refunds.get(ch.id) || []), c]) }
+  const refunded = ch => (refunds.get(ch.id) || []).reduce((s, c) => s + c.amount, 0)
+  for (const c of credits) { const ch = byId.get(links[c.id]); if (ch) add(c, ch) }
+  for (const c of credits) {
+    if (links[c.id] || chargeOf.has(c.id)) continue
+    let best = null
+    for (const ch of charges) {
+      const gap = dayN(c.date) - dayN(ch.date)
+      if (gap < -3 || gap > 120 || Math.abs(ch.amount).toFixed(2) !== c.amount.toFixed(2) || refunded(ch) > 0) continue
+      if (!best || Math.abs(gap) < Math.abs(dayN(c.date) - dayN(best.date))) best = ch
+    }
+    if (best) add(c, best)
+  }
+  // Item-by-item refunds: several credits (within 120 days after) that add up exactly to one charge
+  const cents = n => Math.round(n * 100)
+  for (const ch of charges) {
+    if (refunded(ch) > 0) continue
+    const want = cents(-ch.amount)
+    const pool = credits.filter(c => !chargeOf.has(c.id) && !links[c.id] && cents(c.amount) < want)
+      .filter(c => { const gap = dayN(c.date) - dayN(ch.date); return gap >= 0 && gap <= 120 }).slice(0, 24)
+    let found = null
+    const walk = (i, sum, pick) => {
+      if (found || sum > want) return
+      if (sum === want && pick.length > 1) { found = pick; return }
+      if (pick.length === 6) return
+      // one return = credits a few days apart; wider spreads are too likely to add up by coincidence
+      for (let j = i; j < pool.length && !found; j++) {
+        if (pick.length && dayN(pool[j].date) - dayN(pick[0].date) > 3) break
+        walk(j + 1, sum + cents(pool[j].amount), [...pick, pool[j]])
+      }
+    }
+    walk(0, 0, [])
+    if (found) for (const c of found) add(c, ch)
+  }
+  const state = ch => { const r = refunded(ch); return r >= Math.abs(ch.amount) - 0.01 ? 'refunded' : r > 0 ? 'partial' : 'none' }
+  return { charges, credits, refunds, chargeOf, refunded, state, unmatched: credits.filter(c => !chargeOf.has(c.id) && links[c.id] !== 'none') }
+}

@@ -11,7 +11,7 @@ import { countNew, importParsed, readFiles } from './importer.js'
 import { useCrmCommissions } from './crm.js'
 import { useFinance } from './store.js'
 import { useCeo } from '../ceo/CeoStore.jsx'
-import { agentLedger, brokerage, byCategory, earnedOf, duplicates, findRecurring, freshness, inScope, insights, monthly, months as monthList, recurring, SPEND, topMerchants } from './analytics.js'
+import { agentLedger, amazonMatch, brokerage, byCategory, earnedOf, duplicates, findRecurring, freshness, inScope, insights, monthly, months as monthList, recurring, SPEND, topMerchants } from './analytics.js'
 import { CategoriesTab, TaxTab } from '../pages/Finance.jsx'
 
 const C_INCOME = '#2a78d6', C_SPEND = '#eb6834'    // reference palette slots 1 + 2
@@ -82,7 +82,7 @@ export default function FinancePage() {
 
   const TABS = [
     ['dashboard', 'Dashboard'], ['review', `Review${review.length ? ` (${review.length})` : ''}`], ['transactions', 'Transactions'],
-    ['budgets', 'Budgets & Goals'], ['accounts', 'Accounts'], ['categories', 'Categories'], ['tax', 'Tax'],
+    ['amazon', 'Amazon'], ['budgets', 'Budgets & Goals'], ['accounts', 'Accounts'], ['categories', 'Categories'], ['tax', 'Tax'],
   ]
   return (
     <div className="fin-page">
@@ -117,6 +117,7 @@ export default function FinancePage() {
       {tab === 'dashboard' && <Dashboard f={f} txns={live} scope={scope} month={sel} months={ms} setMonth={setMonth} fresh={fresh} goReview={m => { setReviewMonth(typeof m === 'string' ? m : null); setTab('review') }} />}
       {tab === 'review' && <Review f={f} txns={reviewMonth ? review.filter(t => t.date.startsWith(reviewMonth)) : review} total={review.length} month={reviewMonth} months={ms} setMonth={setReviewMonth} catNames={catNames} agents={agentNames} crm={crm.items} />}
       {tab === 'transactions' && <Transactions f={f} txns={live} scope={scope} months={ms} catNames={catNames} />}
+      {tab === 'amazon' && <Amazon f={f} txns={live} />}
       {tab === 'budgets' && <Budgets f={f} txns={live} scope={scope} month={sel} catNames={catNames} />}
       {tab === 'accounts' && <Accounts f={f} txns={f.txns} fresh={fresh} />}
       {tab === 'categories' && <CategoriesTab categories={categories} setCategories={setCategories} />}
@@ -804,6 +805,157 @@ function PendingBadge({ t }) {
   return <span className="badge" title="Not posted by the bank yet — updates automatically when it posts"
     style={{ marginLeft: 6, background: '#ea580c', color: '#fff', textTransform: 'uppercase', letterSpacing: '0.06em' }}>⏳ Pending</span>
 }
+
+
+// ─── Amazon: what came back, what's still owed, what to check ────────────────
+const AZ_OPEN = '__fin_amazon_open'   // which sections are open — remembered on this device
+function Amazon({ f, txns }) {
+  const [account, setAccount] = useState('')
+  const [open, setOpenState] = useState(() => { try { return JSON.parse(localStorage.getItem(AZ_OPEN)) || ['waiting', 'match', 'check'] } catch { return ['waiting', 'match', 'check'] } })
+  const toggle = k => { const n = open.includes(k) ? open.filter(x => x !== k) : [...open, k]; setOpenState(n); try { localStorage.setItem(AZ_OPEN, JSON.stringify(n)) } catch {} }
+  const [busy, setBusy] = useState(false)
+  const links = f.meta.amazon_links || {}
+  const marks = f.meta.amazon_marks || {}      // chargeId → 'kept' | 'returned'
+  const live = account ? txns.filter(t => t.account_id === account) : txns
+  const m = useMemo(() => amazonMatch(live, links), [live, links])
+  const acct = Object.fromEntries(f.accounts.map(a => [a.id, a.name.replace(/^NFCU /, '').replace(' RLC Operating', '')]))
+
+  const spent = -m.charges.reduce((s, t) => s + t.amount, 0)
+  const back = m.credits.filter(c => m.chargeOf.has(c.id) || links[c.id] !== 'none').reduce((s, t) => s + t.amount, 0)
+  const waiting = m.charges.filter(ch => marks[ch.id] === 'returned' && m.state(ch) !== 'refunded')
+  const owed = waiting.reduce((s, ch) => s + Math.abs(ch.amount) - m.refunded(ch), 0)
+  const toCheck = m.charges.filter(ch => !marks[ch.id] && m.state(ch) === 'none')
+  const done = m.charges.filter(ch => m.state(ch) !== 'none')
+  const relabel = m.credits.filter(c => m.chargeOf.has(c.id) && c.kind !== 'refund')
+
+  const mark = (id, v) => { const n = { ...marks }; if (v) n[id] = v; else delete n[id]; return f.setMeta('amazon_marks', n) }
+  const link = (cid, v) => { const n = { ...links }; if (v) n[cid] = v; else delete n[cid]; return f.setMeta('amazon_links', n) }
+  async function relabelAll() {
+    setBusy(true)
+    try {
+      const groups = new Map()
+      for (const c of relabel) {
+        const charge = m.chargeOf.get(c.id)
+        const k = `${charge.category || ''}|${charge.scope || 'personal'}`
+        if (!groups.has(k)) groups.set(k, [])
+        groups.get(k).push(c.id)
+      }
+      for (const [k, ids] of groups) {
+        const [category, scope] = k.split('|')
+        await f.updateTxns(ids, { kind: 'refund', category: category || 'Shopping', scope, status: 'ok', review_reason: null })
+      }
+    } finally { setBusy(false) }
+  }
+
+  const months = [...new Set(toCheck.map(t => t.date.slice(0, 7)))].sort().reverse()
+  const candidates = c => m.charges.filter(ch => ch.date <= c.date && dayDiff(ch.date, c.date) <= 120 && Math.abs(ch.amount) + 0.01 >= c.amount + m.refunded(ch))
+    .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="card"><div className="card-body" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span className="text-sm" style={{ fontWeight: 600 }}>Amazon since January</span>
+        <select value={account} onChange={e => setAccount(e.target.value)} style={{ width: 'auto', fontSize: '0.8rem', padding: '4px 8px' }}>
+          <option value="">All accounts</option>
+          {f.accounts.filter(a => !a.excluded).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        <span className="text-xs text-muted" style={{ marginLeft: 'auto' }}>Credits are matched to the charge with the same amount automatically. Write what each order was with + Note.</span>
+      </div></div>
+
+      <div className="metrics-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+        <div className="metric-card"><div className="metric-label">Charged</div><div className="metric-value">{$(spent)}</div><div className="metric-change neutral">{m.charges.length} charges</div></div>
+        <div className="metric-card"><div className="metric-label">Credited back</div><div className="metric-value" style={{ color: 'var(--green)' }}>{$(back)}</div><div className="metric-change neutral">{m.credits.length} credits</div></div>
+        <div className="metric-card"><div className="metric-label">Real Amazon spend</div><div className="metric-value">{$(spent - back)}</div><div className="metric-change neutral">charged − credited</div></div>
+        <div className="metric-card" style={owed ? { borderColor: '#ea580c' } : {}}><div className="metric-label">Still owed to you</div><div className="metric-value" style={{ color: owed ? '#c2410c' : undefined }}>{$(owed, true)}</div><div className="metric-change neutral">{waiting.length} returns waiting</div></div>
+        <div className="metric-card"><div className="metric-label">Left to check</div><div className="metric-value">{toCheck.length}</div><div className="metric-change neutral">tap Kept or Returned</div></div>
+      </div>
+
+      {relabel.length > 0 && (
+        <div className="card" style={{ borderLeft: '3px solid var(--green)' }}><div className="card-body" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="text-sm"><strong>{relabel.length} credits</strong> are matched to a charge but not marked as refunds yet, so they may be counted as income.</span>
+          <button className="btn btn-sm btn-primary" disabled={busy} onClick={relabelAll}>{busy ? 'Saving…' : `Mark all ${relabel.length} as refunds`}</button>
+        </div></div>
+      )}
+
+      <div className="card">
+        <AzHead open={open} toggle={toggle} k="waiting" title="Returned — waiting for the refund" sub={waiting.length ? `${waiting.length} · ${$(owed, true)} owed` : 'none'} />
+        {open.includes('waiting') && (waiting.length
+          ? waiting.map(t => <AzRow f={f} acct={acct} key={t.id} t={t} right={<>
+              <span className="text-xs" style={{ color: '#c2410c', fontWeight: 600 }}>{ago(t.date)} days{m.state(t) === 'partial' ? ` · ${$(m.refunded(t), true)} back so far` : ''}</span>
+              <button className="btn btn-sm" onClick={() => mark(t.id, null)} title="Undo">↺</button></>} />)
+          : <div className="card-body text-sm text-muted">Nothing waiting. When you send something back, tap <strong>Returned</strong> on it below and it waits here until the credit shows up.</div>)}
+      </div>
+
+      {m.unmatched.length > 0 && (
+        <div className="card">
+          <AzHead open={open} toggle={toggle} k="match" title="Credits to match" sub={`${m.unmatched.length} · partial refunds or different amounts`} />
+          {open.includes('match') && m.unmatched.map(c => (
+            <AzRow f={f} acct={acct} key={c.id} t={c} right={
+              <select value="" onChange={e => link(c.id, e.target.value)} style={{ width: 'auto', maxWidth: 230, fontSize: '0.75rem', padding: '3px 6px' }}>
+                <option value="">Which charge was this for?</option>
+                <option value="none">Not a refund (gift card, payout…)</option>
+                {candidates(c).map(ch => <option key={ch.id} value={ch.id}>{fmtDay(ch.date)} · {$(ch.amount, true)} · {acct[ch.account_id]}{ch.notes ? ` · ${ch.notes.slice(0, 20)}` : ''}</option>)}
+              </select>} />
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <AzHead open={open} toggle={toggle} k="check" title="Charges to check" sub={`${toCheck.length} with no refund yet`} />
+        {open.includes('check') && (toCheck.length ? months.map(mo => (
+          <div key={mo}>
+            <div className="text-xs" style={{ padding: '8px 16px', background: 'var(--surface-hover)', fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>
+              {monthName(mo, true)} · {toCheck.filter(t => t.date.startsWith(mo)).length}
+            </div>
+            {toCheck.filter(t => t.date.startsWith(mo)).map(t => <AzRow f={f} acct={acct} key={t.id} t={t} right={<>
+              <button className="btn btn-sm" onClick={() => mark(t.id, 'kept')}>✓ Kept</button>
+              <button className="btn btn-sm" style={{ borderColor: '#ea580c', color: '#c2410c' }} onClick={() => mark(t.id, 'returned')}>↩ Returned</button></>} />)}
+          </div>
+        )) : <div className="card-body text-sm text-muted">All checked. 🎉</div>)}
+      </div>
+
+      <div className="card">
+        <AzHead open={open} toggle={toggle} k="done" title="Refunded" sub={`${done.length} · ${$(done.reduce((s, ch) => s + m.refunded(ch), 0), true)} back`} />
+        {open.includes('done') && done.slice().reverse().map(t => <AzRow f={f} acct={acct} key={t.id} t={t}
+          children={<div className="text-xs" style={{ color: 'var(--green)' }}>{(m.refunds.get(t.id) || []).map(c => `↩ ${$(c.amount, true)} on ${fmtDay(c.date)}`).join(' · ')}{m.state(t) === 'partial' ? ' · partial' : ''}</div>}
+          right={(m.refunds.get(t.id) || []).some(c => links[c.id]) && <button className="btn btn-sm" title="Unlink this credit" onClick={() => (m.refunds.get(t.id) || []).forEach(c => links[c.id] && link(c.id, null))}>Unlink</button>} />)}
+      </div>
+
+      {Object.values(marks).includes('kept') && (
+        <div className="card">
+          <AzHead open={open} toggle={toggle} k="kept" title="Kept" sub={`${m.charges.filter(ch => marks[ch.id] === 'kept').length}`} />
+          {open.includes('kept') && m.charges.filter(ch => marks[ch.id] === 'kept').reverse().map(t => <AzRow f={f} acct={acct} key={t.id} t={t} right={<button className="btn btn-sm" onClick={() => mark(t.id, null)}>↺ Undo</button>} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+function AzHead({ k, title, count, sub, open, toggle }) {
+  return (
+    <div className="card-header" role="button" tabIndex={0} onClick={() => toggle(k)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(k) } }}
+      style={{ cursor: 'pointer', userSelect: 'none', ...(open.includes(k) ? {} : { borderBottom: 'none' }) }}>
+      <h3 style={{ color: 'var(--text)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 10 }}>
+        <span aria-hidden="true" style={{ display: 'inline-block', width: 12, transition: 'transform .15s', transform: open.includes(k) ? 'none' : 'rotate(-90deg)', color: '#1c9fd0' }}>▼</span>{title}
+      </h3>
+      <span className="text-xs text-muted">{sub || count}</span>
+    </div>
+  )
+}
+function AzRow({ t, f, acct, children, right }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 16px', borderTop: '1px solid var(--border-light)', flexWrap: 'wrap' }}>
+      <span className="text-sm" style={{ width: 52, color: 'var(--text-muted)' }}>{fmtDay(t.date)}</span>
+      <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+        <div className="text-sm" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={t.description}>{t.description}<PendingBadge t={t} /></div>
+        <span className="text-xs text-muted">{acct[t.account_id]}</span>{children}
+        <TxnNote t={t} f={f} />
+      </div>
+      <strong className="text-sm" style={{ width: 80, textAlign: 'right', color: t.amount > 0 ? 'var(--green)' : undefined }}>{$(t.amount, true)}</strong>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 150 }}>{right}</div>
+    </div>
+  )
+}
+const dayDiff = (a, b) => Math.round((Date.parse(`${b}T12:00:00`) - Date.parse(`${a}T12:00:00`)) / 864e5)
 
 // ─── Budgets & goals ─────────────────────────────────────────────────────────
 function Budgets({ f, txns, scope, month, catNames }) {
