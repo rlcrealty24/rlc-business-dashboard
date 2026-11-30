@@ -13,7 +13,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import crypto from 'crypto'
-import { ACCOUNTS, parseCsv, accountForFile, merchantOf, classify, pairTransfers, markRecurring, txnIds, balanceCheck } from '../src/finance/engine.js'
+import { ACCOUNTS, parseCsv, accountForFile, merchantOf, classify, pairTransfers, markRecurring, txnIds, balanceCheck, settlePending, isPending } from '../src/finance/engine.js'
 import { DEFAULT_CATEGORIES } from '../src/finance/vendorMap.js'
 
 const DRY = process.argv.includes('--dry')
@@ -55,13 +55,15 @@ if (!DRY) rules = await api('GET', 'fin_rules', null, { query: '?select=*' }).ca
 const files = ROOTS.flatMap(r => walk(r))
 const csvs = files.filter(f => /\.csv$/i.test(f)), pdfs = files.filter(f => /\.pdf$/i.test(f))
 const all = new Map(), byAccountRows = new Map(), skipped = []
-for (const file of csvs) {
+const newest = new Map()   // account → newest file; only its pending rows still count
+for (const file of csvs.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs)) {
   const { format, rows } = parseCsv(fs.readFileSync(file, 'utf8'))
   const accountId = accountForFile(file, format)
   const account = ACCOUNTS.find(a => a.id === accountId)
   if (!account) { skipped.push(`${path.basename(file)} — couldn't tell which account`); continue }
   if (account.excluded) { skipped.push(`${path.basename(file)} — ${account.name} is excluded from reporting`); continue }
   const ids = txnIds(account.id, rows, hash)
+  newest.set(account.id, path.basename(file))
   if (!byAccountRows.has(account.id)) byAccountRows.set(account.id, [])
   rows.forEach((row, i) => {
     if (all.has(ids[i])) return                                   // overlapping files: same transaction
@@ -70,11 +72,14 @@ for (const file of csvs) {
     all.set(ids[i], {
       id: ids[i], account_id: account.id, date: row.date, amount: row.amount, description: row.description,
       merchant: merchantOf(row), kind: c.kind, category: c.category, scope: c.scope, status: c.status, review_reason: c.review_reason,
-      counterparty: c.counterparty || null, transfer_id: null, recurring_key: null, source: path.basename(file), bank_category: row.bankCategory || null, balance_after: row.balance,
+      counterparty: c.counterparty || null, transfer_id: null, recurring_key: null, source: row.pending ? 'pending' : path.basename(file), _file: path.basename(file), bank_category: row.bankCategory || null, balance_after: row.balance,
       _wallet: !!c.wallet,
     })
   })
 }
+// Pending rows: drop ones from older files and ones whose posted transaction is now here
+for (const [id, t] of all) if (isPending(t) && t._file !== newest.get(t.account_id)) all.delete(id)
+for (const pid of settlePending([...all.values()]).keys()) all.delete(pid)
 const txns = markRecurring(pairTransfers([...all.values()]))
 
 // ── Report ───────────────────────────────────────────────────────────────────
@@ -173,7 +178,7 @@ if (DRY) { console.log('\nDry run — nothing saved.'); process.exit(0) }
 
 // ── Save ─────────────────────────────────────────────────────────────────────
 await api('POST', 'fin_accounts', ACCOUNTS.map(({ id, name, institution, type, last4, scope, sort, excluded }) => ({ id, name, institution, type, last4, scope, sort, excluded: !!excluded })), { prefer: 'resolution=ignore-duplicates,return=minimal' })
-const rows = txns.map(({ _wallet, ...t }) => t)
+const rows = txns.map(({ _wallet, _file, ...t }) => t)
 for (let i = 0; i < rows.length; i += 400) await api('POST', 'fin_transactions', rows.slice(i, i + 400), { prefer: 'resolution=ignore-duplicates,return=minimal' })
 // Rows already saved: re-apply the latest rules — but only to rows you haven't touched in the app
 const existing = []
@@ -191,6 +196,12 @@ for (const t of rows.filter(t => untouched.has(t.id))) {
 }
 if (updated) console.log(`Re-checked ${updated} untouched transactions against the latest rules.`)
 await api('DELETE', 'fin_transactions', null, { query: '?source=eq.adjustment', prefer: 'return=minimal' })
+// Saved pending rows that the files no longer list as pending (posted, or dropped by the bank)
+const keepPending = new Set(rows.filter(isPending).map(t => t.id))
+for (const a of byAccountRows.keys()) {
+  const saved = await api('GET', 'fin_transactions', null, { query: `?select=id&source=eq.pending&account_id=eq.${a}` })
+  for (const { id } of saved.filter(r => !keepPending.has(r.id))) await api('DELETE', 'fin_transactions', null, { query: `?id=eq.${id}`, prefer: 'return=minimal' })
+}
 if (adjustments.length) await api('POST', 'fin_transactions', adjustments, { prefer: 'resolution=merge-duplicates,return=minimal' })
 if (statements.length) await api('POST', 'fin_statements', statements, { prefer: 'resolution=merge-duplicates,return=minimal' })
 await api('POST', 'fin_meta', [{ key: 'last_import', value: { at: new Date().toISOString(), through: txns.map(t => t.date).sort().at(-1), report: lines.join('\n') } }], { prefer: 'resolution=merge-duplicates,return=minimal' })

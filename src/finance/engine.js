@@ -44,6 +44,7 @@ export function parseCsv(text) {
         amount: r2((money(r.Amount) || 0) * (/credit/i.test(r['Credit Debit Indicator']) ? 1 : -1)),
         description: (r.Description || '').trim(), bankType: r.type || '', bankCategory: r.Category || '',
         merchantHint: '', balance: null, card: r['Card Ending'] || '',
+        pending: /pending/i.test(r.Status || r.type || ''),
       })).filter(r => r.date && r.amount),
     }
   }
@@ -55,6 +56,7 @@ export function parseCsv(text) {
         amount: r2(money(r.Amount) || 0), description: (r['Full description'] || '').trim(),
         bankType: r['Transaction Type'] || '', bankCategory: r['Category name'] || '',
         merchantHint: (r['Merchant name'] || '').trim(), balance: money(r['Daily Posted Balance']),
+        pending: /pending/i.test(r['Transaction Type'] || ''),   // not posted yet: no transaction date or balance
       })).filter(r => r.date && r.amount),
     }
   }
@@ -247,6 +249,33 @@ export function markRecurring(txns) {
 }
 
 /** Stable id: the same transaction imported twice (overlapping files) lands on the same row */
+export const isPending = t => t.pending || t.source === 'pending'
+
+const dayNum = d => Date.parse(`${d}T12:00:00Z`) / 86400000
+
+/**
+ * Pending rows are replaced by the real transaction once it posts (same account and amount,
+ * posted 3 days before to 7 days after the pending date). Returns Map(pendingId → postedId).
+ */
+export function settlePending(rows) {
+  const out = new Map(), used = new Set()
+  const posted = rows.filter(t => !isPending(t) && t.source !== 'adjustment')
+  for (const p of rows.filter(isPending).sort((a, b) => a.date.localeCompare(b.date))) {
+    let best = null, bestGap = Infinity
+    for (const q of posted) {
+      if (used.has(q.id) || q.account_id !== p.account_id || q.amount.toFixed(2) !== p.amount.toFixed(2)) continue
+      const gap = dayNum(q.date) - dayNum(p.date)
+      if (gap < -3 || gap > 7 || Math.abs(gap) >= bestGap) continue
+      best = q; bestGap = Math.abs(gap)
+    }
+    if (best) { used.add(best.id); out.set(p.id, best.id) }
+  }
+  return out
+}
+
+/** Your edits on a pending row, to carry onto the posted one */
+export const PENDING_CARRY = ['kind', 'category', 'scope', 'status', 'review_reason', 'counterparty', 'deal_ref', 'notes', 'splits']
+
 export function txnBases(accountId, rows) {
   const seen = new Map()
   return rows.map(r => {

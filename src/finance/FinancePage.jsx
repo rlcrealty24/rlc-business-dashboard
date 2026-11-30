@@ -6,7 +6,7 @@ import { Fragment, useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useLocalStorage } from '../hooks/useLocalStorage.js'
 import { DEFAULT_CATEGORIES } from './vendorMap.js'
-import { ACCOUNTS, KIND_LABELS } from './engine.js'
+import { ACCOUNTS, KIND_LABELS, isPending } from './engine.js'
 import { countNew, importParsed, readFiles } from './importer.js'
 import { useCrmCommissions } from './crm.js'
 import { useFinance } from './store.js'
@@ -551,7 +551,7 @@ function ReviewRow({ t, f, catNames, account, agents, crm }) {
   return (
     <tr>
       <td className="text-sm fa-date" style={{ whiteSpace: 'nowrap', verticalAlign: 'top' }}>{fmtDay(t.date)}</td>
-      <td className="text-sm fa-main" style={{ minWidth: 150, verticalAlign: 'top' }}>{t.counterparty || t.merchant}<FlagMenu t={t} f={f} /><div className="text-xs text-muted" title={t.description}>{t.description.slice(0, 60)}</div>
+      <td className="text-sm fa-main" style={{ minWidth: 150, verticalAlign: 'top' }}>{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{isPending(t) && <span className="badge" title="Not posted by the bank yet — updates automatically when it posts" style={{ marginLeft: 6, background: '#f1f5f9', color: '#475569' }}>pending</span>}<div className="text-xs text-muted" title={t.description}>{t.description.slice(0, 60)}</div>
         {account && <span className="badge" style={{ background: account.scope === 'business' ? '#eef2ff' : '#ecfdf3', color: account.scope === 'business' ? '#4338ca' : '#15803d', fontSize: '0.64rem', marginTop: 3, display: 'inline-block' }}>{account.name}</span>}</td>
       <td className="text-right text-sm fa-amt" style={{ color: t.amount > 0 ? 'var(--green)' : undefined, whiteSpace: 'nowrap', verticalAlign: 'top' }}><strong>{$(t.amount, true)}</strong></td>
       <td className="fa-ctl" style={{ verticalAlign: 'top' }}>
@@ -756,7 +756,7 @@ function Transactions({ f, txns, scope, months, catNames }) {
           {rows.slice(0, limit).map(t => (
             <tr key={t.id}>
               <td className="text-sm fa-date" style={{ whiteSpace: 'nowrap' }}>{fmtDay(t.date)}</td>
-              <td className="text-sm fa-main">{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{t.deal_ref && <div className="text-xs" style={{ color: '#4338ca' }}>{t.deal_ref}</div>}{t.status === 'review' && <span className="badge" style={{ marginLeft: 6, background: 'var(--amber-bg, #fffbeb)', color: '#b45309' }}>review</span>}{recIds.has(t.id) && <span className="badge badge-gray" style={{ marginLeft: 6 }}>recurring</span>}<TxnNote t={t} f={f} /></td>
+              <td className="text-sm fa-main">{t.counterparty || t.merchant}<FlagMenu t={t} f={f} />{t.deal_ref && <div className="text-xs" style={{ color: '#4338ca' }}>{t.deal_ref}</div>}{t.status === 'review' && <span className="badge" style={{ marginLeft: 6, background: 'var(--amber-bg, #fffbeb)', color: '#b45309' }}>review</span>}{isPending(t) && <span className="badge" title="Not posted by the bank yet — updates automatically when it posts" style={{ marginLeft: 6, background: '#f1f5f9', color: '#475569' }}>pending</span>}{recIds.has(t.id) && <span className="badge badge-gray" style={{ marginLeft: 6 }}>recurring</span>}<TxnNote t={t} f={f} /></td>
               <td className="text-xs text-muted fa-acct">{acct[t.account_id]}</td>
               <td className="fa-kind"><select value={t.kind} onChange={e => f.updateTxns([t.id], { kind: e.target.value })} style={sel}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}</select></td>
               <td className="fa-cat"><select value={t.category || ''} onChange={e => f.updateTxns([t.id], { category: e.target.value || null, status: 'ok', review_reason: null })} style={sel}><option value="">—</option>{catNames.map(c => <option key={c}>{c}</option>)}</select></td>

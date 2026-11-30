@@ -2,7 +2,7 @@
 // The same steps as scripts/finance-import.mjs, run in the browser on files you pick:
 // read → dedupe → classify → match transfers → check balances → save. Re-importing is safe:
 // rows already saved are skipped and nothing you've edited is overwritten.
-import { ACCOUNTS, accountForFile, balanceCheck, classify, merchantOf, pairTransfers, parseCsv, txnBases } from './engine.js'
+import { ACCOUNTS, PENDING_CARRY, accountForFile, balanceCheck, classify, isPending, merchantOf, pairTransfers, parseCsv, settlePending, txnBases } from './engine.js'
 import { fin } from './store.js'
 
 const sha1 = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 20)
@@ -28,6 +28,7 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
   const fresh = new Map()
   const byAccountRows = new Map()
   const skipped = []
+  const inFile = new Set(), lastDay = new Map()        // for pending rows that dropped off the bank's list
   for (const f of parsed) {
     const account = ACCOUNTS.find(a => a.id === f.accountId)
     if (!account) { skipped.push(`${f.name} — no account chosen`); continue }
@@ -35,6 +36,8 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
     const ids = await Promise.all(txnBases(account.id, f.rows).map(sha1))
     if (!byAccountRows.has(account.id)) byAccountRows.set(account.id, [])
     f.rows.forEach((row, i) => {
+      inFile.add(ids[i])
+      if (!row.pending && row.date > (lastDay.get(account.id) || '')) lastDay.set(account.id, row.date)
       if (fresh.has(ids[i])) return
       byAccountRows.get(account.id).push(row)
       if (existingById.has(ids[i])) return                       // already imported earlier
@@ -42,15 +45,30 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
       fresh.set(ids[i], {
         id: ids[i], account_id: account.id, date: row.date, amount: row.amount, description: row.description,
         merchant: merchantOf(row), kind: c.kind, category: c.category, scope: c.scope, status: c.status, review_reason: c.review_reason,
-        counterparty: c.counterparty || null, transfer_id: null, recurring_key: null, source: f.name, bank_category: row.bankCategory || null,
+        counterparty: c.counterparty || null, transfer_id: null, recurring_key: null, source: row.pending ? 'pending' : f.name, bank_category: row.bankCategory || null,
         balance_after: row.balance,
       })
     })
   }
+  // Pending → posted: drop pending rows whose real transaction is now here, keeping what you set on them
+  const edited = t => Date.parse(t.updated_at) - Date.parse(t.created_at) >= 2000
+  const settled = settlePending([...existing.filter(t => byAccountRows.has(t.account_id)), ...fresh.values()])
+  const removePending = []
+  for (const [pid, qid] of settled) {
+    const p = existingById.get(pid) || fresh.get(pid), q = fresh.get(qid)
+    if (fresh.has(pid)) fresh.delete(pid); else removePending.push(pid)
+    if (q && existingById.has(pid) && edited(p)) for (const k of PENDING_CARRY) if (p[k] != null) q[k] = p[k]
+  }
+  // Pending rows the bank no longer lists (cancelled or changed) within the dates this file covers
+  for (const t of existing) {
+    if (!isPending(t) || !byAccountRows.has(t.account_id) || inFile.has(t.id) || settled.has(t.id)) continue
+    if (t.date <= (lastDay.get(t.account_id) || '')) removePending.push(t.id)
+  }
   const newRows = [...fresh.values()]
+  const pendingNow = newRows.filter(isPending).length + existing.filter(t => isPending(t) && inFile.has(t.id)).length
 
   // Transfers: match new rows against each other and against saved rows still waiting for a match
-  const waiting = existing.filter(t => !t.transfer_id && (['transfer', 'owner_draw', 'owner_contribution'].includes(t.kind) || /zelle/i.test(t.description))).map(t => ({ ...t }))
+  const waiting = existing.filter(t => !removePending.includes(t.id) && !t.transfer_id && (['transfer', 'owner_draw', 'owner_contribution'].includes(t.kind) || /zelle/i.test(t.description))).map(t => ({ ...t }))
   pairTransfers([...newRows, ...waiting])
   const patches = waiting.filter(t => t.transfer_id).filter(t => {
     const e = existingById.get(t.id)
@@ -77,7 +95,8 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
   }
 
   // Accounts without a running balance: work back from your latest balance; self-healing adjustment if it dips below $0
-  const all = [...existing.filter(t => t.source !== 'adjustment'), ...newRows]
+  const gone = new Set(removePending)
+  const all = [...existing.filter(t => t.source !== 'adjustment' && !gone.has(t.id)), ...newRows]
   const adjustments = []
   for (const a of ACCOUNTS.filter(a => !a.excluded && anchors[a.id] && !byAccountRows.get(a.id)?.some(r => r.balance != null))) {
     if (!byAccountRows.has(a.id)) continue                               // only accounts in this import
@@ -108,6 +127,7 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
 
   // Save
   for (let i = 0; i < newRows.length; i += 400) must(await db.from('fin_transactions').upsert(newRows.slice(i, i + 400), { onConflict: 'id', ignoreDuplicates: true }).select('id'))
+  for (let i = 0; i < removePending.length; i += 100) must(await db.from('fin_transactions').delete().in('id', removePending.slice(i, i + 100)).select('id'))
   for (const t of patches) must(await db.from('fin_transactions').update({ transfer_id: t.transfer_id, kind: t.kind, status: 'ok', review_reason: null, category: t.category }).eq('id', t.id).select('id'))
   for (const a of byAccountRows.keys()) if (!byAccountRows.get(a).some(r => r.balance != null) && anchors[a]) must(await db.from('fin_transactions').delete().eq('id', `adj-${a}`).select('id'))
   if (adjustments.length) must(await db.from('fin_transactions').upsert(adjustments).select('id'))
@@ -120,6 +140,7 @@ export async function importParsed(parsed, { categories, rules, existing, anchor
     `${parsed.length} file(s) · ${newRows.length} new transactions${skipped.length ? ` · skipped ${skipped.length}` : ''}`,
     ...skipped.map(s => `skipped: ${s}`),
     `${review} need your review · ${matched + patches.length} transfer sides matched`,
+    ...(pendingNow || removePending.length ? [`${pendingNow} pending (they update when they post)${removePending.length ? ` · ${removePending.length} pending replaced by the posted transaction` : ''}`] : []),
     ...lines,
   ].join('\n')
   must(await db.from('fin_meta').upsert({ key: 'last_import', value: { at: new Date().toISOString(), through, report, from: 'page' }, updated_at: new Date().toISOString() }).select('key'))
